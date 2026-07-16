@@ -4,6 +4,7 @@ import {
   FlatList,
   Image,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -40,6 +41,7 @@ export default function AdminScreen() {
   const [inputText, setInputText] = useState("");
   const [showGame, setShowGame] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
 
   useEffect(() => {
@@ -218,11 +220,13 @@ export default function AdminScreen() {
             ]}
           >
             {item.type === "image" && item.imageUrl ? (
-              <Image
-                source={{ uri: `${SERVER_URL}${item.imageUrl}` }}
-                style={styles.messageImage}
-                resizeMode="cover"
-              />
+              <Pressable onPress={() => setPreviewUrl(item.imageUrl)}>
+                <Image
+                  source={{ uri: `${SERVER_URL}${item.imageUrl}` }}
+                  style={styles.messageImage}
+                  resizeMode="cover"
+                />
+              </Pressable>
             ) : (
               <Text style={styles.bubbleText}>{item.text}</Text>
             )}
@@ -249,6 +253,32 @@ export default function AdminScreen() {
           <Text style={styles.sendButtonText}>전송</Text>
         </Pressable>
       </View>
+
+      <Modal
+        visible={!!previewUrl}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewUrl(null)}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => setPreviewUrl(null)}
+        >
+          {previewUrl && (
+            <Image
+              source={{ uri: `${SERVER_URL}${previewUrl}` }}
+              style={styles.fullImage}
+              resizeMode="contain"
+            />
+          )}
+          <Pressable
+            style={styles.closeButton}
+            onPress={() => setPreviewUrl(null)}
+          >
+            <Text style={styles.closeButtonText}>✕</Text>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -339,4 +369,23 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   sendButtonText: { color: "#FFFFFF", fontWeight: "700" },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.9)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  fullImage: { width: "100%", height: "80%" },
+  closeButton: {
+    position: "absolute",
+    top: 50,
+    right: 20,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "rgba(255,255,255,0.2)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  closeButtonText: { color: "#FFFFFF", fontSize: 20, fontWeight: "700" },
 });
