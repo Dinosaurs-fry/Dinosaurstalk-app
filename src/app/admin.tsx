@@ -1,4 +1,7 @@
+import Constants from "expo-constants";
+import * as Device from "expo-device";
 import * as ImagePicker from "expo-image-picker";
+import * as Notifications from "expo-notifications";
 import { useEffect, useRef, useState } from "react";
 import {
   FlatList,
@@ -12,10 +15,19 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { io, Socket } from "socket.io-client";
 import PongGame from "../components/PongGame";
 
 const SERVER_URL = "https://dinosaurstalk.onrender.com";
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 
 type Message = {
   id: string;
@@ -33,7 +45,24 @@ type ConversationSummary = {
   lastMessageAt: number;
 };
 
+async function registerForPushNotifications(): Promise<string | null> {
+  if (!Device.isDevice) return null;
+
+  const { status: existingStatus } = await Notifications.getPermissionsAsync();
+  let finalStatus = existingStatus;
+  if (existingStatus !== "granted") {
+    const { status } = await Notifications.requestPermissionsAsync();
+    finalStatus = status;
+  }
+  if (finalStatus !== "granted") return null;
+
+  const projectId = Constants.expoConfig?.extra?.eas?.projectId;
+  const tokenData = await Notifications.getExpoPushTokenAsync({ projectId });
+  return tokenData.data;
+}
+
 export default function AdminScreen() {
+  const insets = useSafeAreaInsets();
   const [connected, setConnected] = useState(false);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
@@ -48,10 +77,19 @@ export default function AdminScreen() {
     const socket = io(SERVER_URL, { transports: ["websocket"] });
     socketRef.current = socket;
 
-    socket.on("connect", () => {
+    socket.on("connect", async () => {
       setConnected(true);
       socket.emit("identify", { deviceId: "ADMIN" });
       socket.emit("admin:list_conversations");
+
+      try {
+        const pushToken = await registerForPushNotifications();
+        if (pushToken) {
+          socket.emit("register_push_token", { deviceId: "ADMIN", pushToken });
+        }
+      } catch (err) {
+        console.log("푸시 알림 등록 건너뜀", err);
+      }
     });
 
     socket.on("admin:conversations", (list: ConversationSummary[]) => {
@@ -123,11 +161,19 @@ export default function AdminScreen() {
     setUploading(true);
     try {
       const asset = result.assets[0];
-      const response = await fetch(asset.uri);
-      const blob = await response.blob();
-
       const formData = new FormData();
-      formData.append("file", blob, asset.fileName || "photo.jpg");
+
+      if (Platform.OS === "web") {
+        const response = await fetch(asset.uri);
+        const blob = await response.blob();
+        formData.append("file", blob, asset.fileName || "photo.jpg");
+      } else {
+        formData.append("file", {
+          uri: asset.uri,
+          name: asset.fileName || `photo_${Date.now()}.jpg`,
+          type: asset.mimeType || "image/jpeg",
+        } as any);
+      }
 
       const uploadRes = await fetch(`${SERVER_URL}/upload`, {
         method: "POST",
@@ -159,7 +205,7 @@ export default function AdminScreen() {
   if (!selectedConvId) {
     return (
       <View style={styles.container}>
-        <View style={styles.header}>
+        <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
           <Text style={styles.headerTitle}>대화 목록</Text>
           <Text style={styles.headerSub}>
             {connected ? "연결됨" : "연결 중..."}
@@ -184,7 +230,10 @@ export default function AdminScreen() {
           }
         />
         <Pressable
-          style={styles.refreshButton}
+          style={[
+            styles.refreshButton,
+            { marginBottom: Math.max(16, insets.bottom) },
+          ]}
           onPress={() => socketRef.current?.emit("admin:list_conversations")}
         >
           <Text style={styles.refreshButtonText}>새로고침</Text>
@@ -196,9 +245,9 @@ export default function AdminScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior={Platform.OS === "ios" ? "padding" : "height"}
     >
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
         <Pressable onPress={() => setSelectedConvId(null)}>
           <Text style={styles.backButton}>{"< 목록으로"}</Text>
         </Pressable>
@@ -234,7 +283,12 @@ export default function AdminScreen() {
         )}
       />
 
-      <View style={styles.inputRow}>
+      <View
+        style={[
+          styles.inputRow,
+          { paddingBottom: Math.max(12, insets.bottom) },
+        ]}
+      >
         <Pressable
           style={styles.attachButton}
           onPress={handlePickImage}
@@ -286,7 +340,6 @@ export default function AdminScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#F9FAFB" },
   header: {
-    paddingTop: 50,
     paddingBottom: 12,
     paddingHorizontal: 16,
     flexDirection: "row",
@@ -316,7 +369,8 @@ const styles = StyleSheet.create({
   convLast: { fontSize: 13, color: "#6B7280", marginTop: 2 },
   emptyText: { textAlign: "center", color: "#9CA3AF", marginTop: 40 },
   refreshButton: {
-    margin: 16,
+    marginHorizontal: 16,
+    marginTop: 16,
     backgroundColor: "#4F46E5",
     borderRadius: 999,
     paddingVertical: 12,
@@ -338,7 +392,8 @@ const styles = StyleSheet.create({
   messageImage: { width: 200, height: 200, borderRadius: 12 },
   inputRow: {
     flexDirection: "row",
-    padding: 12,
+    paddingTop: 12,
+    paddingHorizontal: 12,
     gap: 8,
     alignItems: "center",
     backgroundColor: "#FFFFFF",

@@ -1,5 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import Constants from "expo-constants";
+import * as Device from "expo-device";
 import * as ImagePicker from "expo-image-picker";
+import * as Notifications from "expo-notifications";
 import { useEffect, useRef, useState } from "react";
 import {
   FlatList,
@@ -13,10 +16,19 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { io, Socket } from "socket.io-client";
 import PongGame from "../components/PongGame";
 
 const SERVER_URL = "https://dinosaurstalk.onrender.com";
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 
 type Message = {
   id: string;
@@ -27,7 +39,24 @@ type Message = {
   createdAt: number;
 };
 
+async function registerForPushNotifications(): Promise<string | null> {
+  if (!Device.isDevice) return null;
+
+  const { status: existingStatus } = await Notifications.getPermissionsAsync();
+  let finalStatus = existingStatus;
+  if (existingStatus !== "granted") {
+    const { status } = await Notifications.requestPermissionsAsync();
+    finalStatus = status;
+  }
+  if (finalStatus !== "granted") return null;
+
+  const projectId = Constants.expoConfig?.extra?.eas?.projectId;
+  const tokenData = await Notifications.getExpoPushTokenAsync({ projectId });
+  return tokenData.data;
+}
+
 export default function ChatScreen() {
+  const insets = useSafeAreaInsets();
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputText, setInputText] = useState("");
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -56,6 +85,18 @@ export default function ChatScreen() {
         if (!isMounted) return;
         await AsyncStorage.setItem("deviceId", data.deviceId);
         setConversationId(data.conversationId);
+
+        try {
+          const pushToken = await registerForPushNotifications();
+          if (pushToken) {
+            socket.emit("register_push_token", {
+              deviceId: data.deviceId,
+              pushToken,
+            });
+          }
+        } catch (err) {
+          console.log("푸시 알림 등록 건너뜀", err);
+        }
       });
 
       socket.on("chat:history", ({ messages: history }) => {
@@ -104,11 +145,19 @@ export default function ChatScreen() {
     setUploading(true);
     try {
       const asset = result.assets[0];
-      const response = await fetch(asset.uri);
-      const blob = await response.blob();
-
       const formData = new FormData();
-      formData.append("file", blob, asset.fileName || "photo.jpg");
+
+      if (Platform.OS === "web") {
+        const response = await fetch(asset.uri);
+        const blob = await response.blob();
+        formData.append("file", blob, asset.fileName || "photo.jpg");
+      } else {
+        formData.append("file", {
+          uri: asset.uri,
+          name: asset.fileName || `photo_${Date.now()}.jpg`,
+          type: asset.mimeType || "image/jpeg",
+        } as any);
+      }
 
       const uploadRes = await fetch(`${SERVER_URL}/upload`, {
         method: "POST",
@@ -140,9 +189,9 @@ export default function ChatScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior={Platform.OS === "ios" ? "padding" : "height"}
     >
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
         <Text style={styles.headerText}>
           {connected ? "연결됨" : "연결 중..."}
         </Text>
@@ -180,7 +229,12 @@ export default function ChatScreen() {
         )}
       />
 
-      <View style={styles.inputRow}>
+      <View
+        style={[
+          styles.inputRow,
+          { paddingBottom: Math.max(12, insets.bottom) },
+        ]}
+      >
         <Pressable
           style={styles.attachButton}
           onPress={handlePickImage}
@@ -232,7 +286,6 @@ export default function ChatScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#F9FAFB" },
   header: {
-    paddingTop: 50,
     paddingBottom: 12,
     paddingHorizontal: 16,
     flexDirection: "row",
@@ -265,7 +318,8 @@ const styles = StyleSheet.create({
   messageImage: { width: 200, height: 200, borderRadius: 12 },
   inputRow: {
     flexDirection: "row",
-    padding: 12,
+    paddingTop: 12,
+    paddingHorizontal: 12,
     gap: 8,
     alignItems: "center",
     backgroundColor: "#FFFFFF",
